@@ -1,10 +1,11 @@
-#!/usr/bin/python3
+# /usr/bin/python3
 
 import asyncio
-import websockets
 import json
-import msgpack
+import sys
 
+import msgpack
+import websockets
 
 """ Test the WebSocketsServer module for DUECA
 
@@ -96,8 +97,13 @@ This test uses the following, on port 8001 for JSON, port 8002 for msgpack:
     from the /read/direct endpoint.
 """
 
+# errors found
+NUM_ERRORS = 0
+
 # read and decode configuration data, print it
 async def configdata(decoder, port):
+    global NUM_ERRORS
+
     url = f'ws://127.0.0.1:{port}/configuration'
 
     connected = False
@@ -114,8 +120,11 @@ async def configdata(decoder, port):
                     print ("info", info)
                     await wsock.close(1000, "all data received")
 
+                except websockets.ConnectionClosedOK:
+                    print(f"configuration {url}, connection closed")
                 except Exception as e:
-                    print(f"Configuration, exception {e}")
+                    print(f"Configuration, exception {e.__class__.__name__} {e}")
+                    NUM_ERRORS += 1
 
             # now the connection is here, run other jobs
             tasks = (
@@ -135,8 +144,8 @@ async def configdata(decoder, port):
 
 
 async def readwrite(coder, port, endpoint):
+    global NUM_ERRORS
     url = f'ws://127.0.0.1:{port}/write-and-read/{endpoint}'
-    firstmsg = True
 
     try:
 
@@ -144,100 +153,116 @@ async def readwrite(coder, port, endpoint):
             print("Established write-and-read connection to", url)
 
             # write the requested data communication
-            conf = dict(dataclass="SimpleCounter", label=f"follow{port}")
+            conf = {'dataclass': "SimpleCounter", 'label': f"readwrite{port}"}
             await wsock.send(coder.dumps(conf))
 
             # get the first message with setup/confirmation
             msg = await wsock.recv()
-            conf = coder.loads(msg)
+            try:
+                conf = coder.loads(msg)
+            except msgpack.exceptions.ExtraData:
+                print(f"write-and-read {url}, conf extra data from {msg}")
+                NUM_ERRORS += 1
+
             print("write-and-read setup", conf)
 
             while True:
 
                 msg = await wsock.recv()
+                try:
+                    data = coder.loads(msg)
+                except msgpack.exceptions.ExtraData:
+                    print(f"write-and-read {url}, conf extra data from {data}")
+                    NUM_ERRORS += 1
+
+                print("Replying message", data)
+                _ = await wsock.send(coder.dumps(data))
+    except websockets.ConnectionClosedOK:
+        print(f"write-and-read {url}, connection closed")
+    except Exception as e:
+        print(f"write-and-read {url}, exception {e.__class__.__name__} {e}")
+        NUM_ERRORS += 1
+
+async def reflect(coder, port, endpoint):
+    global NUM_ERRORS
+
+    urlr = f'ws://127.0.0.1:{port}/read/{endpoint}'
+    urlw = f'ws://127.0.0.1:{port}/write/{endpoint}read'
+
+    try:
+
+        async with websockets.connect(urlr) as wsockr, websockets.connect(urlw) as wsockw:
+
+            # send config to write socket
+            conf = {'dataclass': "SimpleCounter", 'label': f"reflect{port}"}
+            await wsockw.send(coder.dumps(conf))
+
+            print("Established read connection to", urlr, urlw)
+
+            # get the first message
+            msg = await wsockr.recv()
+            conf = coder.loads(msg)
+            print("read setup", conf)
+
+            msg = await wsockw.recv()
+            conf = coder.loads(msg)
+            print("write setup", conf)
+
+            while True:
+
+                msg = await wsockr.recv()
 
                 data = coder.loads(msg)
 
                 print("Replying message", data)
-                res = await wsock.send(coder.dumps(data))
+                _ = await wsockw.send(coder.dumps(data))
+    except websockets.ConnectionClosedOK:
+        print(f"reflect {urlw}, connection closed")
     except Exception as e:
-        print(f"write-and-read {url}, exception {e}")
-
-async def reflect(coder, port, endpoint):
-    urlr = f'ws://127.0.0.1:{port}/read/{endpoint}'
-    urlw = f'ws://127.0.0.1:{port}/write/{endpoint}read'
-    firstmsg = True
-
-    try:
-
-        async with websockets.connect(urlr) as wsockr:
-
-            async with websockets.connect(urlw) as wsockw:
-
-                # send config to write socket
-                conf = dict(dataclass="SimpleCounter", label="reflect")
-                await wsockw.send(coder.dumps(conf))
-
-                print("Established read connection to", urlr, urlw)
-
-                # get the first message
-                msg = await wsockr.recv()
-                conf = coder.loads(msg)
-                print("read setup", conf)
-
-                msg = await wsockw.recv()
-                conf = coder.loads(msg)
-                print("write setup", conf)
-
-                while True:
-
-                    msg = await wsockr.recv()
-
-                    data = coder.loads(msg)
-
-                    print("Replying message", data)
-                    res = await wsockw.send(coder.dumps(data))
-    except Exception as e:
-        print(f"reflect {urlw}, exception {e}")
+        print(f"reflect {urlw}, exception {e.__class__.__name__} {e}")
+        NUM_ERRORS += 1
 
 async def topreset(coder, port, endpoint):
+    global NUM_ERRORS
     urlr = f'ws://127.0.0.1:{port}/read/{endpoint}'
     urlw = f'ws://127.0.0.1:{port}/write/{endpoint}preset'
-    firstmsg = True
 
     try:
 
-        async with websockets.connect(urlr) as wsockr:
+        async with websockets.connect(urlr) as wsockr, websockets.connect(urlw) as wsockw:
 
-            async with websockets.connect(urlw) as wsockw:
+            # send config to write socket
+            conf = {'dataclass': "SimpleCounter", 'label': f"preset{port}"}
+            await wsockw.send(coder.dumps(conf))
 
-                # send config to write socket
-                conf = dict(dataclass="SimpleCounter", label="reflect")
-                await wsockw.send(coder.dumps(conf))
+            print("Established read connection to", urlr, urlw)
 
-                print("Established read connection to", urlr, urlw)
+            # get the first message
+            msg = await wsockr.recv()
+            conf = coder.loads(msg)
+            print("read setup", conf)
 
-                # get the first message
+            msg = await wsockw.recv()
+            conf = coder.loads(msg)
+            print("write setup", conf)
+
+            while True:
+
                 msg = await wsockr.recv()
-                conf = coder.loads(msg)
-                print("read setup", conf)
 
-                msg = await wsockw.recv()
-                conf = coder.loads(msg)
-                print("write setup", conf)
+                data = coder.loads(msg)
 
-                while True:
-
-                    msg = await wsockr.recv()
-
-                    data = coder.loads(msg)
-
-                    print("Replying message", data)
-                    res = await wsockw.send(coder.dumps(data))
+                print("Replying message", data)
+                _ = await wsockw.send(coder.dumps(data))
+    except websockets.ConnectionClosedOK:
+        print(f"preset {urlr}, connection closed")
     except Exception as e:
-        print(f"reflect {urlw}, exception {e}")
+        print(f"preset {urlr}, {urlw}, exception {e.__class__.__name__} {e}")
+        NUM_ERRORS += 1
+
 
 async def trackconfig(coder, port, endpoint):
+    global NUM_ERRORS
     urlc = f'ws://127.0.0.1:{port}/info/{endpoint}'
     try:
         async with websockets.connect(urlc) as wsockc:
@@ -248,53 +273,58 @@ async def trackconfig(coder, port, endpoint):
                 conf = coder.loads(msg)
                 print("Channel info", urlc, conf)
 
+    except websockets.ConnectionClosedOK:
+        print(f"info {urlc}, connection closed")
     except Exception as e:
-        print(f"info {urlc}, exception {e}")
+        print(f"info {urlc}, exception {e.__class__.__name__} {e}")
+        NUM_ERRORS += 1
 
 async def checkup(coder, port, endpoint):
+    global NUM_ERRORS
     urlr = f'ws://127.0.0.1:{port}/current/{endpoint}'
     urlw = f'ws://127.0.0.1:{port}/write/{endpoint}current'
-    firstmsg = True
 
     try:
-        async with websockets.connect(urlr) as wsockr:
+        #async with websockets.connect(urlr), websockets.connect(urlw) as (wsockr, wsockw):
+        async with websockets.connect(urlr) as wsockr, \
+            websockets.connect(urlw) as wsockw:
 
-            async with websockets.connect(urlw) as wsockw:
+            # send config to write socket
+            conf = {'dataclass': "SimpleCounter", 'label': f"checkup{port}"}
+            await wsockw.send(coder.dumps(conf))
 
-                # send config to write socket
-                conf = dict(dataclass="SimpleCounter", label="reflect")
-                await wsockw.send(coder.dumps(conf))
+            print("Established read connection to", urlr, urlw)
 
-                print("Established read connection to", urlr, urlw)
+            # get the first message
+            msg = await wsockr.recv()
+            conf = coder.loads(msg)
+            print("read setup", conf)
 
-                # get the first message
+            msg = await wsockw.recv()
+            conf = coder.loads(msg)
+            print("write setup", conf)
+
+            olddata = {}
+            while True:
+
+                await asyncio.sleep(0.1)
+                await wsockr.send(coder.dumps({}))
                 msg = await wsockr.recv()
-                conf = coder.loads(msg)
-                print("read setup", conf)
 
-                msg = await wsockw.recv()
-                conf = coder.loads(msg)
-                print("write setup", conf)
+                data = coder.loads(msg)
+                if olddata != data:
+                    print("New message", data)
+                    olddata = data
+                    _ = await wsockw.send(coder.dumps(data))
 
-                olddata = {}
-                while True:
-
-                    await asyncio.sleep(0.1)
-                    await wsockr.send(coder.dumps({}))
-                    msg = await wsockr.recv()
-
-                    data = coder.loads(msg)
-                    if olddata != data:
-                        print("New message", data)
-                        olddata = data
-                        res = await wsockw.send(coder.dumps(data))
-
+    except websockets.ConnectionClosedOK:
+        print(f"checkup {urlw}, connection closed")
     except Exception as e:
-        print(f"checkup {urlw}, exception {e}")
-
+        print(f"checkup {urlw}, exception {e.__class__.__name__} {e}")
+        NUM_ERRORS += 1
 
 async def run_jobs():
-    result = await asyncio.gather(
+    _ = await asyncio.gather(
         configdata(json, 8001),
         configdata(msgpack, 8002)
     )
@@ -312,3 +342,5 @@ if loop:
 
 else:
     asyncio.run(run_jobs())
+
+sys.exit(NUM_ERRORS)
