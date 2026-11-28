@@ -11,6 +11,7 @@ DATADIR=$(realpath ../../run-data)
 # python helper script
 ln -sf $DATADIR/which_dueca_gtk.py .
 ln -sf ../../../call-python/callpython.py .
+ln -sf ${DATADIR}/check-ddfflog.py .
 
 # create a folder for run log history
 if [ ! -d runlogs ]; then
@@ -19,3 +20,27 @@ fi
 
 ln -sf ${DATADIR}/initials-PHLAB.toml .
 ln -sf ../../../build/dueca_run.x .
+
+# files you want kept with the run results, e.g. logs
+MOVEFILES="*.ddff *.hdf5 initial*.toml"
+# files you want copies with the run results, e.g. config file
+COPYFILES="dueca_mod.py"
+
+# create the runscript if it does not yet exist
+if [ \! -x runscript ]; then
+    cat >runscript <<EOF
+#!/usr/bin/bash
+
+# Store the previous run's files
+dueca-archivelogfiles "$MOVEFILES" "$COPYFILES"
+
+# start the DUECA executable
+./dueca_run.x  > >(tee normal.log) 2> >(tee error.log >&2)
+if test "\$?" = "0" ; then
+    python check-ddfflog.py
+else
+    exit 1
+fi
+EOF
+    chmod +x runscript
+fi
