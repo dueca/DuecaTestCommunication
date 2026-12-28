@@ -21,6 +21,8 @@
 #define DO_INSTANTIATE
 #include <dueca.h>
 #include <dueca/Environment.hxx>
+#include <dueca/Ticker.hxx>
+using namespace dueca;
 
 // include the debug writing header, by default, write warning and
 // error messages
@@ -73,6 +75,7 @@ CheckTriggering::CheckTriggering(Entity *e, const char *part,
   // initialize the data you need in your simulation or process
   ts_1_1(),
   nfault(0),
+  stepsize(Ticker::single()->getBaseIncrement()),
 
   w_s1_1(getId(), NameSet(getEntity(), getclassname<TriggerD>(), "stream_1_1"),
          getclassname<TriggerD>(), "stream_1_1", Channel::Continuous),
@@ -103,6 +106,12 @@ CheckTriggering::CheckTriggering(Entity *e, const char *part,
   r_sm(getId(), NameSet(getEntity(), getclassname<TriggerD>(), "stream_m"),
        getclassname<TriggerD>(), entry_any, Channel::AnyTimeAspect,
        Channel::OneOrMoreEntries),
+  r_s1_1_trgg(getId(),
+              NameSet(getEntity(), getclassname<TriggerD>(), "stream_1_1"),
+              getclassname<TriggerD>(), 0, Channel::Continuous),
+  r_s1_1_trgn(getId(),
+              NameSet(getEntity(), getclassname<TriggerD>(), "stream_1_1"),
+              getclassname<TriggerD>(), 0, Channel::Continuous),
   cb0(this, &_ThisModule_::doSend_1_1),
   do_1_1(getId(), "stream+event trigger, 1step", &cb0, ps),
 
@@ -134,6 +143,12 @@ CheckTriggering::CheckTriggering(Entity *e, const char *part,
   cb7(this, &_ThisModule_::doCheck_sm),
   do_sm(getId(), "stream, multiple entries", &cb7, ps),
 
+  cb8(this, &_ThisModule_::doCheck_s1_1_trgg),
+  do_s1_1_trgg(getId(), "stream, gready regulator", &cb8, ps),
+
+  cb9(this, &_ThisModule_::doCheck_s1_1_trgn),
+  do_s1_1_trgn(getId(), "stream, non-gready regulator", &cb9, ps),
+
   myclock()
 {
   // connect the triggers for simulation
@@ -145,6 +160,12 @@ CheckTriggering::CheckTriggering(Entity *e, const char *part,
   do_e1_1_pp.setTrigger(r_e1_1_pp);
   do_s1_1_pm.setTrigger(r_s1_1_pm);
   do_e1_1_pm.setTrigger(r_e1_1_pm);
+  regg.setPeriodAndOffset(TimeSpec(0U, 3*stepsize));
+  regg.setTrigger(r_s1_1_trgg);
+  do_s1_1_trgg.setTrigger(regg);
+  regn.setPeriodAndOffset(TimeSpec(0U, 7*stepsize));
+  regn.setTrigger(r_s1_1_trgn);
+  do_s1_1_trgn.setTrigger(regn);
   do_sm.setTrigger(r_sm);
 }
 
@@ -176,6 +197,10 @@ bool CheckTriggering::setTimeSpec(const TimeSpec &ts)
 
   // specify the timespec to the activity
   myclock.changePeriodAndOffset(ts);
+
+  // regulators at odd multiples
+  regg.setPeriodAndOffset(TimeSpec(0U, 3 * ts.getValiditySpan()));
+  regn.setPeriodAndOffset(TimeSpec(0U, 7 * ts.getValiditySpan()));
 
   // return true if everything is acceptable
   return true;
@@ -218,6 +243,9 @@ bool CheckTriggering::isPrepared()
   CHECK_TOKEN(w_sm_2);
   CHECK_TOKEN(r_sm);
 
+  CHECK_TOKEN(r_s1_1_trgg);
+  CHECK_TOKEN(r_s1_1_trgn);
+
   // return result of checks
   return res;
 }
@@ -234,6 +262,8 @@ void CheckTriggering::startModule(const TimeSpec &time)
   do_s1_1_pm.switchOn(time);
   do_e1_1_pm.switchOn(time);
   do_sm.switchOn(time);
+  do_s1_1_trgg.switchOn(time);
+  do_s1_1_trgn.switchOn(time);
 }
 
 // stop the module
@@ -248,6 +278,8 @@ void CheckTriggering::stopModule(const TimeSpec &time)
   do_s1_1_pm.switchOff(time);
   do_e1_1_pm.switchOff(time);
   do_sm.switchOff(time);
+  do_s1_1_trgg.switchOff(time);
+  do_s1_1_trgn.switchOff(time);
 }
 
 // this routine contains the main simulation process of your module. You
@@ -326,7 +358,7 @@ void CheckTriggering::doCheck_e1_1(const TimeSpec &ts)
   }
 
   // check the number of totally visible datasets
-  if (not (r_e1_1.getNumVisibleSets() == 1)) {
+  if (not(r_e1_1.getNumVisibleSets() == 1)) {
     W_MOD("doCheck_e1_1 expected 1 getNumVisibleSets()");
     nfault++;
   }
@@ -336,7 +368,7 @@ void CheckTriggering::doCheck_e1_1(const TimeSpec &ts)
     W_MOD("doCheck_e1_1 expected haveVisibleSets() with point ts");
     nfault++;
   }
-  if (not (r_e1_1.getNumVisibleSets(ts) == 1)) {
+  if (not(r_e1_1.getNumVisibleSets(ts) == 1)) {
     W_MOD("doCheck_e1_1 expected 1 getNumVisibleSets() with point ts");
     nfault++;
   }
@@ -346,18 +378,18 @@ void CheckTriggering::doCheck_e1_1(const TimeSpec &ts)
     W_MOD("doCheck_e1_1 expected haveVisibleSets() with range ts");
     nfault++;
   }
-  if (not (r_e1_1.getNumVisibleSets(tsrange) == 1)) {
+  if (not(r_e1_1.getNumVisibleSets(tsrange) == 1)) {
     W_MOD("doCheck_e1_1 expected 1 getNumVisibleSets() with range ts");
     nfault++;
   }
 
   // now check there is nothing for the previous range
-    // and check for a range time spec
+  // and check for a range time spec
   if (r_e1_1.haveVisibleSets(tsrangeprev)) {
     W_MOD("doCheck_e1_1 expected no haveVisibleSets() with previous range");
     nfault++;
   }
-  if (not (r_e1_1.getNumVisibleSets(tsrangeprev) == 0)) {
+  if (not(r_e1_1.getNumVisibleSets(tsrangeprev) == 0)) {
     W_MOD("doCheck_e1_1 expected 0 getNumVisibleSets() with previous range");
     nfault++;
   }
@@ -388,7 +420,7 @@ void CheckTriggering::doCheck_e1_1(const TimeSpec &ts)
     W_MOD("doCheck_e1_1 should no longer haveVisibleSets()");
     nfault++;
   }
-  if (not (r_e1_1.getNumVisibleSets(ts) == 0)) {
+  if (not(r_e1_1.getNumVisibleSets(ts) == 0)) {
     W_MOD("doCheck_e1_1 expected 0 getNumVisibleSets()");
     nfault++;
   }
@@ -396,7 +428,7 @@ void CheckTriggering::doCheck_e1_1(const TimeSpec &ts)
     W_MOD("doCheck_e1_1 should no longer haveVisibleSets() with point ts");
     nfault++;
   }
-  if (not (r_e1_1.getNumVisibleSets(ts) == 0)) {
+  if (not(r_e1_1.getNumVisibleSets(ts) == 0)) {
     W_MOD("doCheck_e1_1 expected 0 getNumVisibleSets() with point ts");
     nfault++;
   }
@@ -404,7 +436,7 @@ void CheckTriggering::doCheck_e1_1(const TimeSpec &ts)
     W_MOD("doCheck_e1_1 should no longer haveVisibleSets() with range ts");
     nfault++;
   }
-  if (not (r_e1_1.getNumVisibleSets(tsrange) == 0)) {
+  if (not(r_e1_1.getNumVisibleSets(tsrange) == 0)) {
     W_MOD("doCheck_e1_1 expected 0 getNumVisibleSets() with range ts");
     nfault++;
   }
@@ -524,6 +556,66 @@ void CheckTriggering::doCheck_e1_1_pm(const TimeSpec &ts)
   catch (const std::exception &e) {
     W_MOD("doCheck_e1_1_pm cannot read event seq, at " << ts << " : "
                                                        << e.what());
+    nfault++;
+  }
+}
+
+void CheckTriggering::doCheck_s1_1_trgg(const dueca::TimeSpec &ts)
+{
+  try {
+    DataReader<TriggerD> re(r_s1_1_trgg, ts);
+    if (ts.getValiditySpan() != 3*stepsize) {
+      I_MOD("doCheck_s1_trgg, odd period " << ts);
+    }
+    if (re.data().ticktime != ts_1_1.getValidityStart()) {
+      W_MOD("doCheck_s1_trgg mismatch, ts_1_1=" << ts_1_1 << " ticktime="
+                                                << re.data().ticktime);
+      nfault++;
+    }
+    if (re.timeSpec().getValidityStart() != ts_1_1.getValidityStart()) {
+      W_MOD("doCheck_s1_trgg mismatch, ts_1_1=" << ts_1_1 << " datatimespec="
+                                                << re.timeSpec());
+      nfault++;
+    }
+    if (re.timeSpec().getValidityStart() != ts.getValidityStart()) {
+      W_MOD("doCheck_s1_trgg mismatch, ts=" << ts << " datatimespec="
+                                            << re.timeSpec());
+      nfault++;
+    }
+  }
+  catch (const std::exception &e) {
+    W_MOD("doCheck_s1_trgg cannot read data seq, at " << ts << " : "
+                                                      << e.what());
+    nfault++;
+  }
+}
+
+void CheckTriggering::doCheck_s1_1_trgn(const dueca::TimeSpec &ts)
+{
+  try {
+    DataReader<TriggerD> re(r_s1_1_trgn, ts);
+    if (ts.getValiditySpan() != 7*stepsize) {
+      I_MOD("doCheck_s1_trgn, odd period " << ts);
+    }
+    if (re.data().ticktime != ts_1_1.getValidityStart()) {
+      W_MOD("doCheck_s1_trgn mismatch, ts_1_1=" << ts_1_1 << " ticktime="
+                                                << re.data().ticktime);
+      nfault++;
+    }
+    if (re.timeSpec().getValidityStart() != ts_1_1.getValidityStart()) {
+      W_MOD("doCheck_s1_trgn mismatch, ts_1_1=" << ts_1_1 << " datatimespec="
+                                                << re.timeSpec());
+      nfault++;
+    }
+    if (re.timeSpec().getValidityStart() != ts.getValidityStart()) {
+      W_MOD("doCheck_s1_trgn mismatch, ts=" << ts << " datatimespec="
+                                            << re.timeSpec());
+      nfault++;
+    }
+  }
+  catch (const std::exception &e) {
+    W_MOD("doCheck_s1_trgn cannot read data seq, at " << ts << " : "
+                                                      << e.what());
     nfault++;
   }
 }
